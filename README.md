@@ -3,19 +3,21 @@
 Internal app for logging bullion orders (customers ⇄ us ⇄ distributor) and
 seeing weighted average rates per 2-hour slot.
 
-## Screens
-- **Summary** (`/`): both sides compared by 2-hour slot, with margin per 10g and open position
-- **Customer Orders** (`/customer`): add, edit and delete orders customers booked with us
-- **Distributor Orders** (`/distributor`): add, edit and delete orders we placed with the distributor
+## The page
+A single page, with one entry form and one flow of every order in time order.
+
+- **Customer order = minus** (we owe gold). **Distributor order = plus** (we bought it).
+- Columns: time, name, order date, payment date, grams (+/−), rate per 10g, running average, position, and a checkbox ("Bid done" for customer orders, "Received" for distributor orders).
+- **Rounds:** when the position comes back to exactly 0 (for example, 300 g sold and then 300 g bought), the round closes and averages start fresh from the next order. Closed rounds fold up underneath and show their profit.
 
 ## How the numbers work
 | Item | Formula |
 |---|---|
 | Order value | grams × rate per 10g ÷ 10 |
-| **Average rate / 10g** | Σ value ÷ Σ grams × 10 (weighted by grams, not a simple average) |
-| 2-hour slot | 12–2 AM, 2–4 AM … 10 PM–12 AM. An order at exactly 2:00 goes into 2–4 AM. |
-| Margin / 10g | customer avg − distributor avg (only when both sides traded in that slot) |
-| Open position | grams sold − grams bought (+ = still need to buy from the distributor) |
+| Average rate / 10g | Σ value ÷ Σ grams × 10, per side, within the current round (weighted by grams) |
+| Position | Σ distributor grams − Σ customer grams (minus = still need to buy) |
+| Margin / 10g | customer avg − distributor avg, current round |
+| Round profit | customer value − distributor value, once the round is closed |
 
 ## Timezones
 Order date and time are stored as plain Postgres `date` + `time` (no timezone),
@@ -26,6 +28,7 @@ or database set to another timezone cannot shift orders into the wrong slot.
 ## One-time setup
 1. Create a project at https://supabase.com. Choose the **Mumbai (ap-south-1)** region if you can.
 2. **SQL Editor** → paste and run [`supabase/schema.sql`](supabase/schema.sql).
+   (Existing project from before the single-page update: run [`supabase/002-payment-date-and-done.sql`](supabase/002-payment-date-and-done.sql) instead.)
 3. **Project Settings → API Keys**: copy the Project URL and the publishable (or anon) key.
 4. `cp .env.local.example .env.local` and paste both values in.
 

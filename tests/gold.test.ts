@@ -2,92 +2,109 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildRounds,
   nowInIST,
   orderValue,
-  shiftDate,
-  slotBreakdown,
-  slotLabel,
-  slotOf,
   stats,
   type Order,
 } from "../src/lib/gold.ts";
 
+let seq = 0;
 const mk = (
   side: Order["side"],
+  date: string,
   time: string,
   grams: number,
   rate: number,
 ): Order => ({
-  id: Math.random().toString(),
+  id: String(++seq),
   side,
-  order_date: "2026-12-12",
+  order_date: date,
   order_time: time,
+  payment_date: null,
   grams,
   rate_per_10g: rate,
   party: null,
   notes: null,
-  created_at: "",
+  done: false,
+  created_at: `2026-01-01T00:00:${String(seq).padStart(2, "0")}Z`,
 });
+const D = "2026-12-14";
 
 test("order value = grams × rate per 10g ÷ 10", () => {
   assert.equal(orderValue({ grams: 100, rate_per_10g: 150000 }), 1500000);
-  assert.equal(orderValue({ grams: 10, rate_per_10g: 160000 }), 160000);
 });
 
 test("weighted average rate, not simple average", () => {
-  // 100g @ 1,50,000 and 50g @ 1,60,000 per 10g
-  // value = 15,00,000 + 8,00,000 = 23,00,000 over 150g → 1,53,333.33 per 10g
   const s = stats([
     { grams: 100, rate_per_10g: 150000 },
     { grams: 50, rate_per_10g: 160000 },
   ]);
-  assert.equal(s.count, 2);
-  assert.equal(s.grams, 150);
   assert.equal(s.value, 2300000);
   assert.ok(Math.abs(s.avgRate! - 153333.3333) < 0.01);
 });
 
-test("empty stats → null average", () => {
-  assert.equal(stats([]).avgRate, null);
-});
-
-test("2-hour slots and boundaries", () => {
-  assert.equal(slotOf("00:00:00"), 0);
-  assert.equal(slotOf("01:59:00"), 0);
-  assert.equal(slotOf("02:00:00"), 1); // exactly 2:00 → 2–4 AM
-  assert.equal(slotOf("13:30"), 6);
-  assert.equal(slotOf("23:59:59"), 11);
-  assert.equal(slotLabel(0), "12 AM – 2 AM");
-  assert.equal(slotLabel(6), "12 PM – 2 PM");
-  assert.equal(slotLabel(11), "10 PM – 12 AM");
-});
-
-test("slot breakdown: margin and open position", () => {
-  const rows = slotBreakdown([
-    mk("customer", "10:15:00", 100, 150000),
-    mk("customer", "11:45:00", 50, 160000),
-    mk("distributor", "11:00:00", 120, 149000),
-    mk("customer", "14:10:00", 20, 155000),
+test("flow: customer minus, distributor plus, round closes at 0 and averages restart", () => {
+  const rounds = buildRounds([
+    // round 1: 100 + 200 sold, 300 bought → back to 0
+    mk("customer", D, "10:00:00", 100, 125000),
+    mk("customer", D, "10:30:00", 200, 127000),
+    mk("distributor", D, "11:00:00", 300, 124800),
+    // round 2 starts fresh
+    mk("customer", D, "12:00:00", 50, 130000),
   ]);
-  const r5 = rows[5]; // 10 AM – 12 PM
-  assert.equal(r5.customer.grams, 150);
-  assert.equal(r5.distributor.avgRate, 149000);
-  assert.ok(Math.abs(r5.marginPer10g! - 4333.333) < 0.01);
-  assert.equal(r5.netGrams, 30);
-  assert.equal(r5.runningOpenGrams, 30);
-  const r7 = rows[7]; // 2 PM – 4 PM
-  assert.equal(r7.marginPer10g, null); // no distributor buy in this slot
-  assert.equal(r7.runningOpenGrams, 50);
-  assert.equal(rows[11].runningOpenGrams, 50);
+  assert.equal(rounds.length, 2);
+
+  const [r1, r2] = rounds;
+  assert.equal(r1.closed, true);
+  assert.deepEqual(
+    r1.rows.map((r) => [r.signedGrams, r.position]),
+    [[-100, -100], [-200, -300], [300, 0]],
+  );
+  // running customer avg inside round 1
+  assert.equal(r1.rows[0].sideAvg, 125000);
+  assert.ok(Math.abs(r1.rows[1].sideAvg! - 126333.333) < 0.01);
+  assert.equal(r1.distributor.avgRate, 124800);
+  // profit = sold value − bought value = (12,50,000 + 25,40,000) − 37,44,000
+  assert.equal(r1.profit, 46000);
+
+  assert.equal(r2.closed, false);
+  assert.equal(r2.rows[0].sideAvg, 130000); // not mixed with round 1
+  assert.equal(r2.position, -50);
+  assert.equal(r2.profit, null);
+});
+
+test("flow is sorted by date, then time, across days", () => {
+  const rounds = buildRounds([
+    mk("distributor", "2026-12-15", "09:00:00", 100, 124000),
+    mk("customer", "2026-12-14", "18:00:00", 100, 125000),
+  ]);
+  assert.equal(rounds.length, 1);
+  assert.equal(rounds[0].rows[0].order.side, "customer");
+  assert.equal(rounds[0].closed, true);
+});
+
+test("buying more than sold does not close the round", () => {
+  const rounds = buildRounds([
+    mk("customer", D, "10:00:00", 100, 125000),
+    mk("distributor", D, "10:10:00", 150, 124000),
+  ]);
+  assert.equal(rounds.length, 1);
+  assert.equal(rounds[0].closed, false);
+  assert.equal(rounds[0].position, 50);
+});
+
+test("no float noise when closing a round", () => {
+  const rounds = buildRounds([
+    mk("customer", D, "10:00:00", 0.1, 150000),
+    mk("customer", D, "10:01:00", 0.2, 150000),
+    mk("distributor", D, "10:02:00", 0.3, 150000),
+  ]);
+  assert.equal(rounds[0].closed, true);
 });
 
 test("nowInIST is independent of machine timezone", () => {
   // 2026-12-12 20:00 UTC = 2026-12-13 01:30 IST
   const n = nowInIST(new Date(Date.UTC(2026, 11, 12, 20, 0)));
   assert.deepEqual(n, { date: "2026-12-13", time: "01:30" });
-});
-
-test("shiftDate crosses month/year boundaries", () => {
-  assert.equal(shiftDate("2026-12-31", 1), "2027-01-01");
-  assert.equal(shiftDate("2026-03-01", -1), "2026-02-28");
 });

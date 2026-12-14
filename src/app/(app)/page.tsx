@@ -1,5 +1,5 @@
-import SummaryScreen from "@/components/SummaryScreen";
+import LedgerScreen from "@/components/LedgerScreen";
 
 export default function Page() {
-  return <SummaryScreen />;
+  return <LedgerScreen />;
 }

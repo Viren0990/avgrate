@@ -12,15 +12,17 @@ create table if not exists public.orders (
   order_time    time(0) not null,
   grams         numeric(12, 3) not null check (grams > 0),
   rate_per_10g  numeric(12, 2) not null check (rate_per_10g > 0),
+  payment_date  date,
   party         text,
   notes         text,
+  done          boolean not null default false, -- customer: bid done · distributor: received
   created_by    uuid default auth.uid() references auth.users (id) on delete set null,
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now()
 );
 
-create index if not exists orders_date_side_idx
-  on public.orders (order_date, side, order_time);
+create index if not exists orders_flow_idx
+  on public.orders (order_date, order_time, created_at);
 
 -- keep updated_at fresh on edits
 create or replace function public.set_updated_at()

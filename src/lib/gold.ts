@@ -13,20 +13,26 @@ export interface Order {
   side: Side;
   order_date: string; // "YYYY-MM-DD"
   order_time: string; // "HH:MM" or "HH:MM:SS"
+  payment_date: string | null; // "YYYY-MM-DD"
   grams: number;
   rate_per_10g: number; // ₹ per 10 grams
   party: string | null;
   notes: string | null;
+  /** Customer order: bid done. Distributor order: gold received. */
+  done: boolean;
   created_at: string;
 }
 
 export const SIDE_LABEL: Record<Side, string> = {
-  customer: "Customer Orders",
-  distributor: "Distributor Orders",
+  customer: "Customer",
+  distributor: "Distributor",
+};
+export const DONE_LABEL: Record<Side, string> = {
+  customer: "Bid done",
+  distributor: "Received",
 };
 
 export const TIMEZONE = "Asia/Kolkata";
-export const SLOT_COUNT = 12; // 24h / 2h
 
 /** Current date + time in IST, regardless of device/server timezone. */
 export function nowInIST(at: Date = new Date()): { date: string; time: string } {
@@ -46,30 +52,6 @@ export function nowInIST(at: Date = new Date()): { date: string; time: string } 
   };
 }
 
-/** Shift a "YYYY-MM-DD" string by n days (pure string/UTC math, no TZ drift). */
-export function shiftDate(date: string, days: number): string {
-  const [y, m, d] = date.split("-").map(Number);
-  const t = new Date(Date.UTC(y, m - 1, d + days));
-  return t.toISOString().slice(0, 10);
-}
-
-/** 0 = 12–2 AM, 1 = 2–4 AM, … 11 = 10 PM–12 AM. 02:00 exactly → slot 1. */
-export function slotOf(time: string): number {
-  const h = parseInt(time.slice(0, 2), 10);
-  return Math.floor(h / 2);
-}
-
-function hourLabel(h: number): string {
-  const hh = h % 24;
-  const suffix = hh < 12 ? "AM" : "PM";
-  const twelve = hh % 12 === 0 ? 12 : hh % 12;
-  return `${twelve} ${suffix}`;
-}
-
-export function slotLabel(slot: number): string {
-  return `${hourLabel(slot * 2)} – ${hourLabel(slot * 2 + 2)}`;
-}
-
 /** "14:05:00" → "2:05 PM" */
 export function formatTime(time: string): string {
   const h = parseInt(time.slice(0, 2), 10);
@@ -78,12 +60,12 @@ export function formatTime(time: string): string {
   return `${twelve}:${m} ${h < 12 ? "AM" : "PM"}`;
 }
 
-/** "2026-12-12" → "Sat, 12 Dec 2026" (computed in UTC from the string, no drift) */
-export function formatDate(date: string): string {
+/** "2026-12-12" → "12 Dec 2026" (computed in UTC from the string, no drift) */
+export function formatDate(date: string | null): string {
+  if (!date) return "—";
   const [y, m, d] = date.split("-").map(Number);
   return new Intl.DateTimeFormat("en-IN", {
     timeZone: "UTC",
-    weekday: "short",
     day: "numeric",
     month: "short",
     year: "numeric",
@@ -112,51 +94,105 @@ export function stats(orders: Pick<Order, "grams" | "rate_per_10g">[]): Stats {
   }
   return {
     count: orders.length,
-    grams,
+    grams: round3(grams),
     value,
     avgRate: grams > 0 ? (value / grams) * 10 : null,
   };
 }
 
-export interface SlotRow {
-  slot: number;
-  label: string;
-  customer: Stats;
-  distributor: Stats;
-  /** Customer avg − distributor avg, ₹ per 10g. null unless both sides traded. */
-  marginPer10g: number | null;
-  /** Grams sold − grams bought in this slot. +ve = still need to buy. */
-  netGrams: number;
-  /** Running open position from start of day through end of this slot. */
-  runningOpenGrams: number;
+/** Grams to 3 decimals, so 0.1 + 0.2 − 0.3 is exactly 0 and closes a round. */
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+// ---------- ledger: one flow of everything that came in and went out ----------
+
+export interface LedgerRow {
+  order: Order;
+  /** Customer order = −grams (we owe gold), distributor order = +grams (we bought it). */
+  signedGrams: number;
+  /** Running position after this order. −ve = still need to buy. 0 = round closed. */
+  position: number;
+  /** Weighted avg rate of this row's side, from the start of its round up to this row. */
+  sideAvg: number | null;
 }
 
-export function slotBreakdown(orders: Order[]): SlotRow[] {
-  const buckets: { customer: Order[]; distributor: Order[] }[] = Array.from(
-    { length: SLOT_COUNT },
-    () => ({ customer: [], distributor: [] }),
-  );
-  for (const o of orders) buckets[slotOf(o.order_time)][o.side].push(o);
+export interface Round {
+  /** 1 = first round ever */
+  number: number;
+  rows: LedgerRow[];
+  /** True once the position came back to exactly 0 */
+  closed: boolean;
+  customer: Stats;
+  distributor: Stats;
+  /** Customer avg − distributor avg, ₹ per 10g */
+  marginPer10g: number | null;
+  /** Position at the end of this round (0 when closed) */
+  position: number;
+  /** Customer value − distributor value. Only meaningful for a closed round. */
+  profit: number | null;
+}
 
-  let running = 0;
-  return buckets.map((b, slot) => {
-    const customer = stats(b.customer);
-    const distributor = stats(b.distributor);
-    const netGrams = customer.grams - distributor.grams;
-    running += netGrams;
-    return {
-      slot,
-      label: slotLabel(slot),
+/** Oldest first: order date, then time, then the order it was typed in. */
+export function sortChronological(orders: Order[]): Order[] {
+  return [...orders].sort(
+    (a, b) =>
+      a.order_date.localeCompare(b.order_date) ||
+      a.order_time.localeCompare(b.order_time) ||
+      a.created_at.localeCompare(b.created_at),
+  );
+}
+
+/**
+ * Splits the flow into rounds. A round starts with the first order after the
+ * position is 0 and ends when it is back to exactly 0 — e.g. 300 g sold to
+ * customers, 300 g bought from the distributor. Averages restart each round.
+ */
+export function buildRounds(orders: Order[]): Round[] {
+  const rounds: Round[] = [];
+  let current: LedgerRow[] = [];
+  let position = 0;
+
+  const finish = (closed: boolean) => {
+    const cust = current.filter((r) => r.order.side === "customer").map((r) => r.order);
+    const dist = current.filter((r) => r.order.side === "distributor").map((r) => r.order);
+    const customer = stats(cust);
+    const distributor = stats(dist);
+    rounds.push({
+      number: rounds.length + 1,
+      rows: current,
+      closed,
       customer,
       distributor,
       marginPer10g:
         customer.avgRate !== null && distributor.avgRate !== null
           ? customer.avgRate - distributor.avgRate
           : null,
-      netGrams,
-      runningOpenGrams: running,
-    };
-  });
+      position,
+      profit: closed ? customer.value - distributor.value : null,
+    });
+    current = [];
+  };
+
+  const running = { customer: { g: 0, v: 0 }, distributor: { g: 0, v: 0 } };
+  for (const order of sortChronological(orders)) {
+    if (current.length === 0) {
+      running.customer = { g: 0, v: 0 };
+      running.distributor = { g: 0, v: 0 };
+    }
+    const signedGrams = order.side === "customer" ? -order.grams : order.grams;
+    position = round3(position + signedGrams);
+    const r = running[order.side];
+    r.g += order.grams;
+    r.v += orderValue(order);
+    current.push({
+      order,
+      signedGrams,
+      position,
+      sideAvg: r.g > 0 ? (r.v / r.g) * 10 : null,
+    });
+    if (position === 0) finish(true);
+  }
+  if (current.length) finish(false);
+  return rounds;
 }
 
 // ---------- formatting ----------
@@ -178,9 +214,11 @@ export const fmtINR = (n: number | null) => (n === null ? "—" : inr0.format(n)
 export const fmtRate = (n: number | null) => (n === null ? "—" : inr2.format(n));
 export const fmtGrams = (n: number) => `${gramsFmt.format(n)} g`;
 export const fmtSignedGrams = (n: number) =>
-  `${n > 0 ? "+" : ""}${gramsFmt.format(n)} g`;
+  `${n > 0 ? "+" : n < 0 ? "−" : ""}${gramsFmt.format(Math.abs(n))} g`;
 export const fmtSignedRate = (n: number | null) =>
   n === null ? "—" : `${n > 0 ? "+" : n < 0 ? "−" : ""}${inr2.format(Math.abs(n))}`;
+export const fmtSignedINR = (n: number | null) =>
+  n === null ? "—" : `${n > 0 ? "+" : n < 0 ? "−" : ""}${inr0.format(Math.abs(n))}`;
 
 // ---------- CSV ----------
 
