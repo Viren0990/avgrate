@@ -7,7 +7,7 @@ seeing weighted average rates per 2-hour slot.
 A single page, with one entry form and one flow of every order in time order.
 
 - **Customer order = minus** (we owe gold). **Distributor order = plus** (we bought it).
-- Columns: time, name, order date, payment date, grams (+/−), rate per 10g, running average, position, and a checkbox ("Bid done" for customer orders, "Received" for distributor orders).
+- Columns: time, name, order date, payment date, grams (+/−), rate per 10g, running average, position, and a checkbox ("Delivered" for customer orders, "Received" for distributor orders).
 - **Rounds:** when the position comes back to exactly 0 (for example, 300 g sold and then 300 g bought), the round closes and averages start fresh from the next order. Closed rounds fold up underneath and show their profit.
 
 ## How the numbers work
@@ -41,8 +41,15 @@ npm test         # calculation tests
 
 ## Deploy (Vercel)
 1. Push this folder to a private GitHub repo and import it in Vercel.
-2. Add the same two `NEXT_PUBLIC_SUPABASE_*` environment variables.
+2. Add the same two `NEXT_PUBLIC_SUPABASE_*` environment variables, plus `PROFIT_PASSWORD`.
 3. Deploy. Staff open the URL on a laptop or phone. On a phone, use "Add to Home Screen" for an app-like icon.
+
+## Owner-only profits
+Margin and round profits are hidden unless the device is unlocked with
+`PROFIT_PASSWORD`. That setting is server-only (no `NEXT_PUBLIC_`), so it never reaches the browser.
+Click the 🔒 tile and enter the password. The device stays unlocked for 12 hours, or until you click
+"Hide profits". Changing the password locks every device. If `PROFIT_PASSWORD` isn't set, profits can't be shown.
+Staff can still see the customer and distributor rates themselves.
 
 ## Security
 There is **no login**. Anyone who has the app's URL can view, add, edit and delete

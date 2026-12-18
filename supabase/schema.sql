@@ -15,7 +15,7 @@ create table if not exists public.orders (
   payment_date  date,
   party         text,
   notes         text,
-  done          boolean not null default false, -- customer: bid done · distributor: received
+  done          boolean not null default false, -- customer: delivered · distributor: received
   created_by    uuid default auth.uid() references auth.users (id) on delete set null,
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now()

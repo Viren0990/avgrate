@@ -19,6 +19,7 @@ import {
 } from "@/lib/gold";
 import { deleteOrder, setDone, useAllOrders } from "@/lib/useOrders";
 import EntryForm from "./EntryForm";
+import { UnlockForm, useProfitUnlock } from "./ProfitLock";
 import { StatCard, downloadCsv } from "./ui";
 
 const r2 = (n: number | null) => (n === null ? null : Math.round(n * 100) / 100);
@@ -29,6 +30,8 @@ const sideText = (o: Order) => (o.side === "customer" ? "text-red-700" : "text-e
 export default function LedgerScreen() {
   const { orders, loading, error, reload, patch } = useAllOrders();
   const [editing, setEditing] = useState<Order | null>(null);
+  // Margin and round profits are owner-only (password in PROFIT_PASSWORD)
+  const profits = useProfitUnlock();
 
   const rounds = useMemo(() => buildRounds(orders ?? []), [orders]);
   const last = rounds.at(-1);
@@ -61,7 +64,7 @@ export default function LedgerScreen() {
     const rows: (string | number | null)[][] = [
       [
         "Round", "Side", "Order date", "Time", "Name", "Payment date",
-        "Grams (+/−)", "Rate per 10g", "Running avg per 10g", "Position", "Bid done / Received",
+        "Grams (+/−)", "Rate per 10g", "Running avg per 10g", "Position", "Delivered / Received",
       ],
     ];
     for (const r of rounds) {
@@ -124,15 +127,23 @@ export default function LedgerScreen() {
           value={fmtRate(open?.distributor.avgRate ?? null)}
           sub={open ? `${fmtGrams(open.distributor.grams)} this round` : "—"}
         />
-        <StatCard
-          label="Margin / 10g"
-          value={
-            <span className={posColor(open?.marginPer10g ?? 0)}>
-              {fmtSignedRate(open?.marginPer10g ?? null)}
-            </span>
-          }
-          sub="customer avg − distributor avg"
-        />
+        {profits.unlocked ? (
+          <StatCard
+            label="Margin / 10g"
+            value={
+              <span className={posColor(open?.marginPer10g ?? 0)}>
+                {fmtSignedRate(open?.marginPer10g ?? null)}
+              </span>
+            }
+            sub={
+              <button type="button" onClick={profits.lock} className="underline">
+                Hide profits
+              </button>
+            }
+          />
+        ) : (
+          <UnlockForm onUnlock={profits.unlock} />
+        )}
       </div>
 
       <EntryForm
@@ -181,9 +192,11 @@ export default function LedgerScreen() {
                     <span className="tabular-nums text-stone-600">
                       cust {fmtRate(r.customer.avgRate)} · dist {fmtRate(r.distributor.avgRate)}
                     </span>
-                    <span className={`ml-auto font-semibold tabular-nums ${posColor(r.profit ?? 0)}`}>
-                      {fmtSignedINR(r.profit)}
-                    </span>
+                    {profits.unlocked && (
+                      <span className={`ml-auto font-semibold tabular-nums ${posColor(r.profit ?? 0)}`}>
+                        {fmtSignedINR(r.profit)}
+                      </span>
+                    )}
                   </summary>
                   <div className="border-t border-stone-100">
                     <RoundBlock round={r} {...rowProps} bare />
@@ -232,7 +245,7 @@ function RoundBlock({ round, bare, ...h }: { round: Round; bare?: boolean } & Ro
               <th className="px-3 py-2 text-right">Rate /10g</th>
               <th className="px-3 py-2 text-right">Avg /10g</th>
               <th className="px-3 py-2 text-right">Position</th>
-              <th className="px-3 py-2">Bid done / Received</th>
+              <th className="px-3 py-2">Delivered / Received</th>
               <th className="px-3 py-2" />
             </tr>
           </thead>

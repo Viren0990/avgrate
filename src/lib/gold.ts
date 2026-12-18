@@ -18,7 +18,7 @@ export interface Order {
   rate_per_10g: number; // ₹ per 10 grams
   party: string | null;
   notes: string | null;
-  /** Customer order: bid done. Distributor order: gold received. */
+  /** Customer order: gold delivered. Distributor order: gold received. */
   done: boolean;
   created_at: string;
 }
@@ -28,7 +28,7 @@ export const SIDE_LABEL: Record<Side, string> = {
   distributor: "Distributor",
 };
 export const DONE_LABEL: Record<Side, string> = {
-  customer: "Bid done",
+  customer: "Delivered",
   distributor: "Received",
 };
 
