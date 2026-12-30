@@ -59,5 +59,5 @@ export async function POST(req: NextRequest) {
 export async function DELETE() {
   const res = NextResponse.json({ unlocked: false });
   res.cookies.delete(COOKIE);
-  return res;
+  return res;;
 }
